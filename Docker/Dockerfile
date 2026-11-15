@@ -96,8 +96,8 @@ ARG TORCH_BACKEND=cu126
 # KUL_VBG itself. Commit-pinned for reproducibility; the branch is recorded so
 # you can bump the commit to its tip without hunting for the branch name.
 ARG VBG_REPO=https://github.com/KUL-Radneuron/KUL_VBG.git
-ARG VBG_BRANCH=KUL_VBG_2.0
-ARG VBG_COMMIT=892ad85
+ARG VBG_BRANCH=KUL_VBG_v2
+ARG VBG_COMMIT=7f2ea5a191bc55a7a1f1066012bbbee0e948a78c
 
 
 ###############################################################################

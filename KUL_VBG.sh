@@ -115,7 +115,9 @@ Optional arguments:
     -t:  Use the VBG template to derive the fill patch (if used, template tissue is used alongside native tissue to create the donor brain)
     -E:  Treat as an extra-axial lesion (skip VBG bulk, fill lesion patch with 0s, run FS and subsequent steps)
     -B:  brain extraction method (1 = SynthStrip [default, requires FreeSurfer >= 7.3], 2 = ANTs-BET [fallback])
-    -P:  Run parcellation (1 = FreeSurfer recon-all, 2 = FastSurfer, 3 = FastSurfer+FreeSurfer hybrid, 4 = SynthSeg [mri_synthseg --robust, requires FreeSurfer >= 7.3])
+    -P:  Run parcellation (1 = FreeSurfer recon-all, 2 = FastSurfer, 3 = FastSurfer+FreeSurfer hybrid, 4 = SynthSeg [mri_synthseg --robust, requires FreeSurfer >= 7.3],
+         5 = recon-all-clinical [SynthSeg + SynthSR + SynthSurf, requires FreeSurfer >= 7.4; the recommended choice,
+             robust to pathology, ~1 h; surfaces, aparc/a2009s/wmparc, so -M and -O work as with -P 1])
     -p:  In case of pediatric patients - use pediatric template (NKI_under_10 in MNI)
     -H:  Hybrid donor blend (experimental): use P95-calibrated stitched in lesion core +
          InverseWarp initial fill in boundary zone. May improve boundary smoothness.
@@ -662,6 +664,7 @@ if [[ "${P_flag}" -eq 1 ]]; then
         2) _parc_str="FastSurfer (-P 2)" ;;
         3) _parc_str="FastSurfer+FS hybrid (-P 3)" ;;
         4) _parc_str="SynthSeg (-P 4)" ;;
+        5) _parc_str="recon-all-clinical (-P 5)" ;;
         *) _parc_str="unknown (-P ${parc_F})" ;;
     esac
     echo " Parcellation:     ${_parc_str}" | tee -a ${prep_log}
@@ -3708,6 +3711,94 @@ if [[ "${P_flag}" -eq 1 ]] ; then
             
         fi
 
+    # -P 5: recon-all-clinical (SynthSeg + SynthSR + SynthSurf, FreeSurfer >= 7.4). Same SUBJECTS_DIR
+    # as -P 1, so KUL_NIS and everything below find aparc+aseg.mgz, the surfaces and scripts/ where they
+    # always were. Done marker: scripts/recon-all-clinical.done (never recon-all.done), written by
+    # share/fs_clinical/KUL_recon_all_clinical_finish.sh only after it checked the outputs.
+    elif [[ "${parc_F}" -eq 5 ]] ; then
+
+        echo
+        echo "recon-all-clinical flag is set (-P 5), now starting the recon-all-clinical based part of VBG" | tee -a ${prep_log}
+        echo
+
+        if [[ "$bids_flag" -eq 1 ]] && [[ "$o_flag" -eq 0 ]]; then
+
+            fs_output="${cwd}/BIDS/derivatives/freesurfer"
+
+        else
+
+            fs_output="${output_d}_FS_output"
+
+        fi
+
+        KUL_shorten_SUBJECTS_DIR "${fs_output}" "fs"
+        fs_output="${_short_sd}"
+
+        KUL_check_FS_path_length "${fs_output}" "${subj}${ses_long}"
+
+        recall_scripts="${fs_output}/${subj}/scripts"
+
+        fs_parc_mgz="${fs_output}/${subj}/mri/aparc+aseg.mgz"
+
+        if [[ -f "${recall_scripts}/recon-all-clinical.done" ]] || [[ -f "${recall_scripts}/recon-all.done" ]]; then
+
+            echo " reconstruction already done ($(ls ${recall_scripts}/recon-all*.done | xargs -n1 basename | tr '\n' ' ')), skipping. " | tee -a ${prep_log}
+
+            # finished before 2026-12-16: brainmask/brain/norm.mgz still cerebrum only
+            if [[ -f "${recall_scripts}/recon-all-clinical.done" && ! -f "${fs_output}/${subj}/mri/brainmask.cerebrum.mgz" ]]; then
+                source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/share/fs_clinical/KUL_recon_all_clinical_finish.sh"
+                KUL_recon_all_clinical_fullbrain "${fs_output}/${subj}" 2>&1 | tee -a ${prep_log}
+                if [[ ! -f "${fs_output}/${subj}/mri/brainmask.cerebrum.mgz" ]]; then
+                    echo "ERROR: could not complete the recon-all-clinical brain mask" | tee -a ${prep_log}
+                    exit 1
+                fi
+            fi
+
+        else
+
+            if ! command -v recon-all-clinical.sh >/dev/null 2>&1; then
+                echo "ERROR: -P 5 needs recon-all-clinical.sh (FreeSurfer >= 7.4); use -P 1 on older installations" | tee -a ${prep_log}
+                exit 1
+            fi
+            _vbg_share="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/share/fs_clinical"
+            if [[ ! -f "${_vbg_share}/KUL_recon_all_clinical_finish.sh" ]]; then
+                echo "ERROR: ${_vbg_share}/KUL_recon_all_clinical_finish.sh not found" | tee -a ${prep_log}
+                exit 1
+            fi
+
+            # An unfinished subject dir is a failed earlier attempt; recon-all-clinical starts clean.
+            if [[ -d "${fs_output}/${subj}" ]]; then
+                echo " removing the unfinished ${fs_output}/${subj} (no done marker) before recon-all-clinical" | tee -a ${prep_log}
+                rm -rf "${fs_output:?}/${subj:?}"
+            fi
+
+            task_in="mkdir -p ${fs_output} >/dev/null 2>&1"
+
+            task_exec
+
+            # The VBG-filled T1 (as for -P 1/2/3); recon-all-clinical skull-strips it itself, so the
+            # VBG brain mask is not pushed into brainmask.mgz as -P 1 does after autorecon1.
+            task_in="recon-all-clinical.sh -i ${T1_4_parc} -subjid ${subj} -sdir ${fs_output} -threads ${ncpu}"
+
+            task_exec
+
+            source "${_vbg_share}/KUL_recon_all_clinical_finish.sh"
+            # checks the outputs, adds nu.mgz, and only then writes recon-all-clinical.done
+            KUL_recon_all_clinical_finish "${fs_output}/${subj}" 2>&1 | tee -a ${prep_log}
+            if [[ ! -f "${recall_scripts}/recon-all-clinical.done" ]]; then
+                echo "ERROR: recon-all-clinical did not finish (see ${recall_scripts}/recon-all-clinical.log)" | tee -a ${prep_log}
+                exit 1
+            fi
+
+            task_in="mri_convert -rl ${fs_output}/${subj}/mri/brain.mgz ${T1_brain_clean} ${fs_output}/${subj}/mri/real_T1.mgz"
+
+            task_exec
+
+            task_in="mri_convert -rl ${fs_output}/${subj}/mri/brain.mgz -rt nearest ${Lmask_o} ${fs_output}/${subj}/mri/Lmask_T1_bin.mgz"
+
+            task_exec
+
+        fi
 
     fi
 
@@ -3716,13 +3807,13 @@ if [[ "${P_flag}" -eq 1 ]] ; then
     # Only recon-all-backed parcellations (parc_F 1/2/3) produce lobes annotations.
     # SynthSeg (-P 4) has no surfaces — skip the block entirely.
 
-    if [[ "${parc_F}" -eq 1 ]] || [[ "${parc_F}" -eq 2 ]] || [[ "${parc_F}" -eq 3 ]]; then
+    if [[ "${parc_F}" -eq 1 ]] || [[ "${parc_F}" -eq 2 ]] || [[ "${parc_F}" -eq 3 ]] || [[ "${parc_F}" -eq 5 ]]; then
 
     _lesion_html="${str_op}_lesion_overlap_report.html"
     [[ -f "${_lesion_html}" ]] && rm -f "${_lesion_html}"
 
-    if [[ ! -f "${recall_scripts}/recon-all.done" ]]; then
-        echo " WARNING: recon-all.done not found in ${recall_scripts} — recon-all may not have completed; skipping lobe overlap report" | tee -a ${prep_log}
+    if [[ ! -f "${recall_scripts}/recon-all.done" ]] && [[ ! -f "${recall_scripts}/recon-all-clinical.done" ]]; then
+        echo " WARNING: neither recon-all.done nor recon-all-clinical.done in ${recall_scripts} — the reconstruction may not have completed; skipping lobe overlap report" | tee -a ${prep_log}
     else
 
 
@@ -3864,15 +3955,15 @@ if [[ "${M_flag}" -eq 1 ]]; then
     echo " Multi-scale parcellation flag set (-M)" | tee -a ${prep_log}
     echo
 
-    if [[ "${P_flag}" -eq 0 ]] || { [[ "${parc_F}" -ne 1 ]] && [[ "${parc_F}" -ne 2 ]] && [[ "${parc_F}" -ne 3 ]]; }; then
+    if [[ "${P_flag}" -eq 0 ]] || { [[ "${parc_F}" -ne 1 ]] && [[ "${parc_F}" -ne 2 ]] && [[ "${parc_F}" -ne 3 ]] && [[ "${parc_F}" -ne 5 ]]; }; then
 
-        echo " WARNING: -M requires a recon-all-backed parcellation (-P 1, 2, or 3). Skipping." | tee -a ${prep_log}
+        echo " WARNING: -M requires a surface-based parcellation (-P 1, 2, 3 or 5). Skipping." | tee -a ${prep_log}
 
     else
 
-        if [[ ! -f "${recall_scripts}/recon-all.done" ]]; then
+        if [[ ! -f "${recall_scripts}/recon-all.done" ]] && [[ ! -f "${recall_scripts}/recon-all-clinical.done" ]]; then
 
-            echo " WARNING: recon-all.done not found — recon-all may not have completed; skipping -M parcellation." | tee -a ${prep_log}
+            echo " WARNING: neither recon-all.done nor recon-all-clinical.done found — the reconstruction may not have completed; skipping -M parcellation." | tee -a ${prep_log}
 
         elif [[ -f "${recall_scripts}/multiscale_parc.done" ]]; then
 
@@ -4003,7 +4094,7 @@ if [[ "${M_flag}" -eq 1 ]]; then
         # Separated from the Lausanne/Glasser done-file guard so each step can be
         # retried independently. Failures are non-fatal (task_exec_soft). Overlap
         # reports for all atlases including these are generated in the -O block below.
-        if [[ -f "${recall_scripts}/recon-all.done" ]] && [[ -f "${recall_scripts}/multiscale_parc.done" ]]; then
+        if { [[ -f "${recall_scripts}/recon-all.done" ]] || [[ -f "${recall_scripts}/recon-all-clinical.done" ]]; } && [[ -f "${recall_scripts}/multiscale_parc.done" ]]; then
             if ! command -v segment_subregions &>/dev/null; then
                 echo " WARNING: segment_subregions not in PATH — FreeSurfer 8+ is required for" | tee -a ${prep_log}
                 echo "          thalamic / brainstem / hippo-amygdala subsegmentations; skipping." | tee -a ${prep_log}

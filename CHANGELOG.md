@@ -21,6 +21,76 @@ entries below are the detailed change log.
 - **Installer:** now `Rad-dude/KUL_software_setup` (successor of `KUL_Linux_setup`);
   `Docker/README.md` and the Dockerfile comment point there.
 
+
+## Unreleased (2026-12-16 — KUL_VBG_multiparc.sh: recon-all-clinical by default)
+
+- `-T <T1>` now runs recon-all-clinical by default; new `-E clinical|recon-all|fastsurfer`
+  chooses the engine (FastSurfer was not available here before).
+- A finished reconstruction is recognised by `scripts/recon-all.done` or
+  `scripts/recon-all-clinical.done`; the preflight accepts either.
+- `share/fs_clinical/KUL_recon_all_clinical_finish.sh` (same file as in KUL_NIS) checks
+  the recon-all-clinical outputs, adds `nu.mgz` (copy of `synthSR.mgz`, for the
+  hypothalamus segmentation) and writes `scripts/recon-all-clinical.done`.
+- The reconstruction runs through a short `/tmp` symlink to the subjects dir
+  (FreeSurfer 8.2.0 `mris_register` long-path crash, as in `KUL_VBG.sh`).
+- `KUL_VBG.sh -P`: see `-P 5` in the next entry.
+
+## Unreleased (2026-12-16 — KUL_VBG.sh -P 5 recon-all-clinical; -E volume)
+
+### `KUL_VBG.sh -P 5`: recon-all-clinical (the recommended parcellation)
+
+- Runs `recon-all-clinical.sh` (SynthSeg + SynthSR + SynthSurf, FreeSurfer >= 7.4, about
+  1 h) on the VBG-filled T1, in the same SUBJECTS_DIR as `-P 1` (through the short `/tmp`
+  symlink). `share/fs_clinical/KUL_recon_all_clinical_finish.sh` checks the outputs, adds
+  `nu.mgz` and writes `scripts/recon-all-clinical.done`; then `real_T1.mgz` and
+  `Lmask_T1_bin.mgz` as for `-P 1`.
+- It has surfaces, aparc, a2009s and wmparc, so the lobe overlap report, `-M` and `-O`
+  run as with `-P 1`; they (and `KUL_VBG_QC.py`) accept either done marker. An unfinished
+  subject dir is removed before a new recon-all-clinical run.
+- `-P 1-4` are unchanged. KUL_NIS (`run_vbg.txt`) now uses `-P 5` by default. The
+  Docker/Apptainer examples stay at `-P 1` until the image is rebuilt and checked with
+  recon-all-clinical.
+
+### `KUL_VBG_multiparc.sh -E volume`
+
+- Volume-only engine (no surfaces), the same `share/multiparc_vol/` as KUL_NIS
+  `KUL_FS_multiparc.sh -E volume`; `-A` refines the tissue maps with Atropos. After it,
+  the per-step done files are written so the surface-based steps skip and `-O` reports
+  run on the volume-only atlases.
+
+### recon-all-clinical brain mask completed to the whole brain
+
+- recon-all-clinical writes `brainmask.mgz` / `brain.mgz` / `norm.mgz` for the cerebrum
+  only (brainstem ~10%, cerebellum ~7% covered), which breaks tractography that uses them
+  and the brainstem subfield segmentation (it reads `norm.mgz`).
+  `KUL_recon_all_clinical_fullbrain` (in `share/fs_clinical/`, same file as KUL_NIS)
+  fills them out with aseg (no CSF) and `synthSR.norm.mgz`, keeping the originals as
+  `*.cerebrum.mgz`. It runs at the end of every new reconstruction. `KUL_VBG.sh -P 5`
+  and `KUL_VBG_multiparc.sh` also patch an existing recon-all-clinical subject, and
+  remake the brainstem and thalamus subsegmentations if they were made before the patch.
+- Corpus callosum (251-255) and fornix (250) via `mri_cc` as in recon-all, after a
+  hemisphere repair of the SynthSeg labels (`hemifix`: next to a large lesion SynthSeg can
+  give a patch of one hemisphere the other hemisphere's labels, which also bent the
+  `mri_cc` midline). A plausibility check stays, with an fsaverage CC (no fornix) as the
+  last resort; see the KUL_NIS changelog. Same `share/multiparc_vol/` code as KUL_NIS.
+
+### Audit fixes (2026-12-16)
+
+- `KUL_VBG_multiparc.sh` picks a python with nibabel, numpy (and scipy for `-E volume`):
+  `$KUL_PYTHON`, `python3`, the conda env `${KUL_PYTHON_ENV:-scilpy}`, `fspython`; it
+  stops at the start if none has them. The MSBP remap and the overlap report use it.
+- recon-all-clinical patch: its done marker (`brainmask.cerebrum.mgz`) is written last, so
+  a crash halfway no longer leaves a half-patched subject that counts as done (details in
+  the KUL_NIS changelog; same `share/fs_clinical/` file).
+- Volume mode: a CC-check crash stops the run, older subjects get hemifix, leftover cortex
+  voxels no longer keep their DK id, the fsaverage cache is built under a lock (KUL_NIS
+  changelog).
+- FastSurfer (`-E fastsurfer`) runs through a short symlink, like recon-all.
+- `KUL_VBG_QC.py`: removed a nibabel resample of the masks that always failed silently
+  (`resample_from_to` was never imported, and it gave the mask the volume's affine); the
+  QC already used, and still uses, the nearest-neighbour zoom.
+- Usage header of `KUL_VBG_multiparc.sh` lists `-E volume` and `-A`.
+
 ## Unreleased (2026-10-10 — the archive route published the build tarball's path)
 
 ### Docker/build.sh — absolute `docker-archive://` source leaked into the SIF
@@ -554,7 +624,7 @@ WARNING and deliberately did not write `thalamic_nuclei.done`, so the work
 retries on the next run.
 
 ### KUL_VBG_QC.py — crash in `render_metrics_summary` on a skipped stage
-Found on the first full container run (sub-PT001, 2026-08-14). `render_metrics_summary`
+Found on the first full container run (a test patient, 2026-08-14). `render_metrics_summary`
 filtered stages with `metrics["per_stage"][k]["p95_in_lesion"] > 0`, but
 `compute_per_stage_metrics()` returns **every** field as `None` when a stage's
 volume could not be loaded (its `vol is None` branch). Comparing `None > 0`

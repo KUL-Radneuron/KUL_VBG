@@ -1,7 +1,9 @@
 #!/bin/bash
 # KUL_VBG_multiparc.sh
 #
-# Standalone multi-scale parcellation for any completed FreeSurfer recon-all.
+# Standalone multi-scale parcellation for any completed FreeSurfer reconstruction
+# (recon-all, recon-all-clinical or FastSurfer). With -T it first runs the
+# reconstruction itself, with recon-all-clinical by default (-E for the others).
 # Runs the same atlas set as KUL_VBG.sh -M:
 #   - Lausanne2018 scales 1-5  (mri_surf2surf + mri_aparc2aseg + MSBP ID remap)
 #   - Glasser HCP-MMP1         (mri_surf2surf + mri_aparc2aseg)
@@ -14,12 +16,13 @@
 #   FreeSurfer 8+ on PATH (FREESURFER_HOME set), Python 3 + nibabel
 #
 # Usage:
-#   KUL_VBG_multiparc.sh -S <subject_id> -f <fs_subjects_dir> [-n <threads>] [-v] [-O -l <lesion_mask>]
+#   KUL_VBG_multiparc.sh -S <subject_id> -f <fs_subjects_dir> [-T <T1.nii.gz> [-E clinical|recon-all|fastsurfer|volume [-A]]]
+#                        [-n <threads>] [-v] [-O -l <lesion_mask>]
 #
 # Example:
 #   KUL_VBG_multiparc.sh -S Patient01 -f /data/FS_output -n 16 -O -l /data/Patient01_lesion.nii.gz
 
-version="0.3 — 2026-07-01"
+version="0.5 — 2026-12-16 (-T runs recon-all-clinical by default, -E; -E volume volume-only mode)"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 ncpu=8
@@ -29,6 +32,8 @@ subj=""
 fs_dir="$(pwd)"
 lesion_mask=""
 t1_input=""
+engine="clinical"
+use_atropos=0
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 atlases_dir="${script_dir}/atlasses/New/atlases"
@@ -48,7 +53,16 @@ Required:
 
 Options:
   -f <fs_dir>     FreeSurfer subjects directory (default: current directory)
-  -T <T1.nii.gz>  T1-weighted image — runs recon-all if not already done
+  -T <T1.nii.gz>  T1-weighted image — runs the reconstruction if not already done
+  -E <engine>     Reconstruction engine for -T: clinical (recon-all-clinical,
+                  default), recon-all, fastsurfer, or volume. A finished reconstruction
+                  (scripts/recon-all.done or recon-all-clinical.done) is kept.
+                  volume: no surfaces; SynthSeg 2 + atlases moved from fsaverage with
+                  ANTs (share/multiparc_vol/README.txt), about 1 h, same output names.
+                  Validated on a template only: good for coarse atlases, but Lausanne 5 /
+                  HCPMMP1 differ from the surface-based ones -- do not mix the two in one
+                  analysis. Done flag scripts/volume_multiparc.done.
+  -A              (-E volume only) refine the GM/WM/CSF maps with Atropos
   -n <n>          Number of threads (default: ${ncpu})
   -v              Verbose: echo command output to the terminal as well as the log
   -O              Generate lesion overlap reports (requires -l)
@@ -76,15 +90,17 @@ EOF
 }
 
 # ── Argument parsing ───────────────────────────────────────────────────────────
-while getopts ":S:f:T:n:l:vOh" opt; do
+while getopts ":S:f:T:E:n:l:vOAh" opt; do
     case $opt in
         S) subj="${OPTARG}" ;;
         f) fs_dir="$OPTARG" ;;
         T) t1_input="$OPTARG" ;;
+        E) engine="$OPTARG" ;;
         n) ncpu="$OPTARG" ;;
         l) lesion_mask="$OPTARG" ;;
         v) verbose=1 ;;
         O) O_flag=1 ;;
+        A) use_atropos=1 ;;
         h) usage ;;
         :) echo "Option -$OPTARG requires an argument." >&2; exit 1 ;;
        \?) echo "Unknown option: -$OPTARG" >&2; exit 1 ;;
@@ -93,6 +109,10 @@ done
 
 # ── Preflight checks ───────────────────────────────────────────────────────────
 [[ -z "$subj" ]] && { echo "ERROR: -S <subject_id> required"; exit 1; }
+case "$engine" in
+    clinical|recon-all|fastsurfer|volume) ;;
+    *) echo "ERROR: -E must be clinical, recon-all, fastsurfer or volume (got '${engine}')"; exit 1 ;;
+esac
 
 subj_dir="${fs_dir}/${subj}"
 if [[ ! -d "$subj_dir" ]] && [[ -z "${t1_input}" ]]; then
@@ -103,11 +123,35 @@ fi
 
 scripts_dir="${subj_dir}/scripts"
 
-if [[ ! -f "${scripts_dir}/recon-all.done" ]] && [[ -z "${t1_input}" ]]; then
-    echo "ERROR: recon-all.done not found in ${scripts_dir}"
+recon_done() {
+    [[ -f "${scripts_dir}/recon-all.done" || -f "${scripts_dir}/recon-all-clinical.done" ]]
+}
+
+# volume-only subject (-E volume): done, or resumed step by step with -E volume
+vol_done() { [[ -f "${scripts_dir}/volume_multiparc.done" ]]; }
+
+if ! recon_done && ! vol_done && [[ -z "${t1_input}" ]]; then
+    echo "ERROR: neither recon-all.done nor recon-all-clinical.done found in ${scripts_dir}"
     echo "       Either point -f/-S to a completed FreeSurfer directory, or"
-    echo "       supply -T <T1.nii.gz> to run recon-all first."
+    echo "       supply -T <T1.nii.gz> to run the reconstruction first."
     exit 1
+fi
+
+# recon-all-clinical cannot continue an interrupted run: start an unfinished
+# subject dir over (before the log file below is placed inside it).
+if [[ -n "${t1_input}" && -d "${subj_dir}" ]] && ! recon_done && ! vol_done; then
+    if [[ "${engine}" == "volume" ]]; then
+        if [[ ! -d "${subj_dir}/mri/volume_work" ]]; then
+            echo "Removing unfinished subject dir ${subj_dir} (not a -E volume run) and starting fresh..."
+            rm -rf "${subj_dir}"
+        fi
+    elif [[ -d "${subj_dir}/mri/volume_work" ]]; then
+        echo "ERROR: ${subj_dir} holds an unfinished -E volume run; finish it with -E volume, or delete it to use -E ${engine}"
+        exit 1
+    elif [[ "${engine}" == "clinical" ]]; then
+        echo "Removing unfinished subject dir ${subj_dir} (no recon-all(-clinical).done) and starting fresh..."
+        rm -rf "${subj_dir}"
+    fi
 fi
 
 if [[ -n "${t1_input}" ]] && [[ ! -f "${t1_input}" ]]; then
@@ -118,9 +162,25 @@ fi
     echo "ERROR: FREESURFER_HOME not set — source FreeSurfer setup first"; exit 1
 }
 
-python3 -c "import nibabel, numpy" 2>/dev/null || {
-    echo "ERROR: Python packages nibabel and numpy required (MSBP remap + overlap reports)"; exit 1
+# Python with the given modules: $KUL_PYTHON, python3 on PATH (whatever conda env is
+# active -- KUL_dicom has no nibabel), the conda env ${KUL_PYTHON_ENV:-scilpy}, fspython.
+find_py() {
+    local c b imp; imp=$(IFS=,; echo "$*")
+    for c in "${KUL_PYTHON:-}" "$(command -v python3 2>/dev/null)" \
+             $(for b in "$(conda info --base 2>/dev/null)" "${KUL_CONDA_BASE:-}" "$HOME/miniforge3" /opt/kul_software/miniforge3; do
+                   [[ -n "$b" ]] && echo "$b/envs/${KUL_PYTHON_ENV:-scilpy}/bin/python"; done) \
+             "${FREESURFER_HOME:+${FREESURFER_HOME}/bin/fspython}"; do
+        [[ -n "$c" && -x "$c" ]] && "$c" -c "import ${imp}" >/dev/null 2>&1 && { echo "$c"; return 0; }
+    done
+    return 1
 }
+_py_mods="nibabel numpy"; [[ "$engine" == "volume" ]] && _py_mods="nibabel numpy scipy"
+kul_py=$(find_py $_py_mods) || {
+    echo "ERROR: no python with ${_py_mods// /, } found (MSBP remap${engine:+, -E $engine}). Tried \$KUL_PYTHON,"
+    echo "       python3 on PATH, the conda env \${KUL_PYTHON_ENV:-scilpy} and fspython. Set KUL_PYTHON=<python>."
+    exit 1
+}
+echo "Using python: ${kul_py}"
 [[ ! -f "${remap_py}" ]] && { echo "ERROR: remap script not found: ${remap_py}"; exit 1; }
 
 if [[ ${O_flag} -eq 1 ]]; then
@@ -203,7 +263,7 @@ overlap_report() {
     [[ -n "${_html}" ]] && _html_arg="--html ${_html} --subject ${subj}"
     [[ -f "${FREESURFER_HOME}/FreeSurferColorLUT.txt" ]] && \
         _fallback_arg="--lut-fallback ${FREESURFER_HOME}/FreeSurferColorLUT.txt"
-    python3 "${script_dir}/KUL_lesion_overlap.py" \
+    "${kul_py}" "${script_dir}/KUL_lesion_overlap.py" \
         --parc "${_tmp}" --lesion "${lesion_mask}" \
         --out "${_report}" --name "${_name}" --lut "${_lut}" \
         ${_fallback_arg} ${_html_arg} \
@@ -217,7 +277,8 @@ log "========================================================"
 log " KUL_VBG_multiparc.sh v${version}"
 log " Subject:    ${subj}"
 log " FS dir:     ${fs_dir}"
-log " T1 input:   $( [[ -n "${t1_input}" ]] && echo "${t1_input}" || echo "(not provided — recon-all must already be done)" )"
+log " T1 input:   $( [[ -n "${t1_input}" ]] && echo "${t1_input}" || echo "(not provided — reconstruction must already be done)" )"
+log " Engine:     $(if recon_done; then echo "existing reconstruction"; elif vol_done; then echo "existing volume-only parcellation"; elif [[ ${engine} == volume ]]; then echo "volume-only (SynthSeg + ANTs)"; else echo "${engine}"; fi)"
 log " Threads:    ${ncpu}"
 log " Overlap:    $( [[ ${O_flag} -eq 1 ]] && echo "enabled (-O)" || echo disabled )"
 log " Started:    $(date)"
@@ -229,23 +290,83 @@ export ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=${ncpu}
 
 mri_dir="${subj_dir}/mri"
 
-# ── FreeSurfer recon-all (optional, triggered by -T) ──────────────────────────
-if [[ ! -f "${scripts_dir}/recon-all.done" ]]; then
+# ── FreeSurfer reconstruction (optional, triggered by -T) ─────────────────────
+# FreeSurfer 8.2.0's mris_register can abort on a long SUBJECTS_DIR path (see
+# KUL_VBG.sh, KUL_shorten_SUBJECTS_DIR), so the reconstruction runs through a
+# short symlink to the real fs_dir.
+# ── Volume-only (-E volume): its own pipeline makes every output. The per-step done
+#    files below are then written so the surface-based steps skip and the -O overlap
+#    reports run on the volume-only atlases. ──────────────────────────────────────
+if vol_done || { [[ "${engine}" == "volume" ]] && ! recon_done; }; then
+    t1w_in="${t1_input:+$(cd "$(dirname "${t1_input}")" && pwd)/$(basename "${t1_input}")}"
+    mkdir -p "${subj_dir}/scripts"
+    source "${script_dir}/share/multiparc_vol/KUL_multiparc_volume.sh"
+    volume_multiparc
+    for _d in multiscale_parc thalamic_nuclei brainstem_subregions hippo_amygdala hypothalamic_subunits; do
+        touch "${scripts_dir}/${_d}.done"
+    done
+fi
+
+if ! recon_done && ! vol_done; then
+    mkdir -p "${fs_dir}"
+    sd_short="/tmp/KUL_VBG_mp_$$"
+    ln -sfn "$(cd "${fs_dir}" && pwd)" "${sd_short}"
+    trap 'rm -f "${sd_short}"' EXIT
+    t1_input="$(cd "$(dirname "${t1_input}")" && pwd)/$(basename "${t1_input}")"
     log ""
-    log "recon-all.done absent — running FreeSurfer recon-all (this may take several hours)..."
-    if [[ ! -f "${subj_dir}/mri/orig/001.mgz" ]]; then
-        run "recon-all -s ${subj} -sd ${fs_dir} -i ${t1_input} -all -openmp ${ncpu}"
+    if [[ "${engine}" == "clinical" ]]; then
+        command -v recon-all-clinical.sh >/dev/null 2>&1 || {
+            log "ERROR: recon-all-clinical.sh not found (FreeSurfer >= 7.4 needed); use -E recon-all or -E fastsurfer"; exit 1; }
+        log "No finished reconstruction — running recon-all-clinical (SynthSeg + SynthSR + SynthSurf, about 1 h)..."
+        run "recon-all-clinical.sh -i ${t1_input} -subjid ${subj} -sdir ${sd_short} -threads ${ncpu}"
+        source "${script_dir}/share/fs_clinical/KUL_recon_all_clinical_finish.sh"
+        KUL_recon_all_clinical_finish "${subj_dir}" || {
+            log "ERROR: recon-all-clinical did not finish (see ${scripts_dir}/recon-all-clinical.log)"; exit 1; }
+    elif [[ "${engine}" == "fastsurfer" ]]; then
+        command -v run_fastsurfer.sh >/dev/null 2>&1 || { log "ERROR: run_fastsurfer.sh not on PATH"; exit 1; }
+        log "No finished reconstruction — running FastSurfer + recon-all -make all..."
+        _fasu_sd="${fs_dir}/../FastSurfer"
+        mkdir -p "${_fasu_sd}"
+        # FastSurfer's --fsaparc also runs mris_register: a short path, as for recon-all
+        _fasu_short="/tmp/KUL_VBG_mp_fasu_$$"
+        ln -sfn "$(cd "${_fasu_sd}" && pwd)" "${_fasu_short}"
+        trap 'rm -f "${sd_short}" "${_fasu_short}"' EXIT
+        _nvram=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 || echo "0")
+        _fasu_cpu=""
+        [[ ${_nvram:-0} -lt 5500 ]] && _fasu_cpu="--no_cuda"
+        run "run_fastsurfer.sh --t1 ${t1_input} --sid ${subj} --sd ${_fasu_short} --fsaparc --parallel --threads ${ncpu} \
+            --fs_license ${FS_LICENSE:-${FREESURFER_HOME}/license.txt} --py python ${_fasu_cpu} --ignore_fs_version"
+        run "rsync -a ${_fasu_sd}/${subj}/ ${subj_dir}/"
+        run "recon-all -s ${subj} -sd ${sd_short} -openmp ${ncpu} -no-isrunning -make all"
+        mkdir -p "${scripts_dir}"
+        touch "${scripts_dir}/recon-all.done"
     else
-        log "  Subject already initialized (orig/001.mgz exists) — continuing without -i"
-        run "recon-all -s ${subj} -sd ${fs_dir} -all -openmp ${ncpu}"
+        log "No finished reconstruction — running FreeSurfer recon-all (this may take several hours)..."
+        if [[ ! -f "${subj_dir}/mri/orig/001.mgz" ]]; then
+            run "recon-all -s ${subj} -sd ${sd_short} -i ${t1_input} -all -openmp ${ncpu}"
+        else
+            log "  Subject already initialized (orig/001.mgz exists) — continuing without -i"
+            run "recon-all -s ${subj} -sd ${sd_short} -all -openmp ${ncpu}"
+        fi
+        mkdir -p "${scripts_dir}"
+        touch "${scripts_dir}/recon-all.done"
     fi
-    mkdir -p "${scripts_dir}"
-    touch "${scripts_dir}/recon-all.done"
     if [[ "${log_file}" != "${scripts_dir}/"* ]]; then
         mv "${log_file}" "${scripts_dir}/KUL_VBG_multiparc_${_log_ts}.log"
         log_file="${scripts_dir}/KUL_VBG_multiparc_${_log_ts}.log"
     fi
-    log "recon-all complete."
+    log "${engine} reconstruction complete."
+fi
+
+# recon-all-clinical subjects finished before 2026-12-16 still have the cerebrum-only
+# brainmask/brain/norm.mgz: complete them (share/fs_clinical/). Brainstem/thalamus
+# subsegmentations made on the clipped norm.mgz are removed with their done files, so
+# the steps below remake them.
+if [[ -f "${scripts_dir}/recon-all-clinical.done" && ! -f "${mri_dir}/brainmask.cerebrum.mgz" ]]; then
+    source "${script_dir}/share/fs_clinical/KUL_recon_all_clinical_finish.sh"
+    log "Completing the recon-all-clinical brain mask (cerebrum only) to the whole brain..."
+    KUL_recon_all_clinical_fullbrain "${subj_dir}" 2>&1 | tee -a "${log_file}"
+    [[ -f "${mri_dir}/brainmask.cerebrum.mgz" ]] || { log "ERROR: could not complete the brain mask"; exit 1; }
 fi
 
 # ── Lausanne2018 + Glasser ─────────────────────────────────────────────────────
@@ -278,7 +399,7 @@ else
             --annot lausanne2018.scale${_scale} \
             --o ${_raw_parc}"
         if [[ -f "${_lut_file}" ]]; then
-            run "python3 ${remap_py} \
+            run "${kul_py} ${remap_py} \
                 --input    ${_raw_parc} \
                 --lh_annot ${lausanne_dir}/lh.lausanne2018.scale${_scale}.annot \
                 --rh_annot ${lausanne_dir}/rh.lausanne2018.scale${_scale}.annot \

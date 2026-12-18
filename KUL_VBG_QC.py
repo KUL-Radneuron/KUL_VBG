@@ -423,16 +423,11 @@ def _match_mask(mask, vol, vol_img=None):
         return mask
     if mask.shape == vol.shape:
         return mask.astype(bool)
-    # resample via nibabel if vol_img provided, else nearest-neighbour zoom
-    if vol_img is not None:
-        try:
-            mask_img = nib.Nifti1Image(mask.astype(np.float32),
-                                       vol_img.affine, vol_img.header)
-            resampled = resample_from_to(mask_img, vol_img, order=0)
-            return np.asarray(resampled.dataobj, dtype=np.float32) > 0.5
-        except Exception:
-            pass
-    # fallback: zoom
+    # Nearest-neighbour zoom: assumes mask and volume cover the same field of view (the
+    # pipeline's masks and images of one space do). A nibabel resample used to be tried
+    # first, but resample_from_to was never imported and the mask had no affine of its own
+    # (it was given vol_img's), so it always failed silently into this zoom; removed.
+    # vol_img is kept in the signature for the callers.
     factors = tuple(v / m for v, m in zip(vol.shape, mask.shape))
     return zoom(mask.astype(np.float32), factors, order=0) > 0.5
 
@@ -605,7 +600,10 @@ def write_qc_html(html_path, subject, proc, out_d, scripts_dir,
         ("Lesion mask",              non_empty(lmask_path)),
         ("Brain mask / clean T1",    non_empty(brain_path)),
         ("VBG-filled image",         non_empty(fill_path)),
-        ("recon-all",                done("recon-all.done")),
+        ("recon-all / recon-all-clinical",
+                                     "PASS" if scripts_dir and any((Path(scripts_dir) / f).exists()
+                                         for f in ("recon-all.done", "recon-all-clinical.done"))
+                                     else done("recon-all.done")),
         ("Lausanne/Glasser parc",    done("multiscale_parc.done")),
         ("Thalamic nuclei",          done("thalamic_nuclei.done")),
         ("Brainstem substructures",  done("brainstem_subregions.done")),

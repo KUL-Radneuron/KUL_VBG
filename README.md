@@ -43,7 +43,7 @@ VBG can be installed locally after installing the dependencies listed below, or 
 
 | Dependency | Version | Notes |
 |---|---|---|
-| **FreeSurfer** | `>= 7.3` (validated on 8.2.0) | **Required, not optional.** VBG 2.0 uses `mri_synthstrip` for brain extraction (`-B 1`), `mri_synthseg` (`-P 4`), and `segment_subregions` / `mri_segment_hypothalamic_subunits` for the multi-atlas block (`-M`). None of these exist in FreeSurfer 6. |
+| **FreeSurfer** | `>= 7.3` (validated on 8.2.0) | **Required, not optional.** VBG 2.0 uses `mri_synthstrip` for brain extraction (`-B 1`), `mri_synthseg` (`-P 4`), `recon-all-clinical.sh` (`-P 5`, the recommended parcellation; needs >= 7.4), and `segment_subregions` / `mri_segment_hypothalamic_subunits` for the multi-atlas block (`-M`). None of these exist in FreeSurfer 6. |
 | **ANTs** | v2.4.4 | plus the ANTsX scripts |
 | **FSL** | v6.0.7 | only `fslmaths`, `fslstats`, `fslreorient2std`, `fslswapdim`, `fslorient` and `imcp` are actually used |
 | **MRtrix3** | v3.0.4+ | command-line tools only; `mrview` is not needed |
@@ -82,10 +82,10 @@ For help setting up your environment with the various neuroimaging packages, see
 
 ### Example commands
 
-Unilateral VBG approach, HD-BET-equivalent brain extraction, BIDS input with a single session, FreeSurfer for parcellation:
+Unilateral VBG approach, HD-BET-equivalent brain extraction, BIDS input with a single session, recon-all-clinical for parcellation:
 
 ```bash
-KUL_VBG.sh -p pat001 -b -n 6 -l /fullpath/lesion_T1w.nii.gz -z T1 -o /fullpath/output -B 1 -P 1 -v
+KUL_VBG.sh -p pat001 -b -n 6 -l /fullpath/lesion_T1w.nii.gz -z T1 -o /fullpath/output -B 1 -P 5 -v
 ```
 
 Bilateral VBG approach, non-BIDS input, FastSurfer for parcellation:

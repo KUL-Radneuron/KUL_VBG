@@ -11,18 +11,25 @@
 #   - Brainstem substructures  (segment_subregions brainstem,      FS 8+)
 #   - Hippo/amygdala subregions(segment_subregions hippo-amygdala, FS 8+)
 #   - Hypothalamic subunits    (mri_segment_hypothalamic_subunits, FS 7.2+)
+#   - Corpus callosum + fornix (mri_cc + mri_sclimbic_seg -> <subject>_Fx_aseg.mgz, read by KUL_FWT)
+# The subregions, CC and fornix run on the real T1 (share/fs_subregions/KUL_fs_realT1.sh).
+#
+# Two engines make the same files without surfaces: -E FS-volume (old name: volume; SynthSeg 2 + atlases moved from
+# fsaverage with ANTs) and -E JLF-volume (old name: jlf; HD-BET brain extraction, then multi-atlas joint label fusion of
+# an atlas library, -L or $KUL_JLF_LIBRARY; a lesion mask given with -l is left out of the registration).
+# Engine names ignore case and accept _ for -. User guide: docs/KUL_VBG_multiparc/KUL_VBG_multiparc.md
 #
 # Requirements:
 #   FreeSurfer 8+ on PATH (FREESURFER_HOME set), Python 3 + nibabel
 #
 # Usage:
-#   KUL_VBG_multiparc.sh -S <subject_id> -f <fs_subjects_dir> [-T <T1.nii.gz> [-E clinical|recon-all|fastsurfer|volume [-A]]]
+#   KUL_VBG_multiparc.sh -S <subject_id> -f <fs_subjects_dir> [-T <T1.nii.gz> [-E clinical|recon-all|fastsurfer|FS-volume|JLF-volume [-A] [-L <library>]]]
 #                        [-n <threads>] [-v] [-O -l <lesion_mask>]
 #
 # Example:
 #   KUL_VBG_multiparc.sh -S Patient01 -f /data/FS_output -n 16 -O -l /data/Patient01_lesion.nii.gz
 
-version="0.5 — 2026-12-16 (-T runs recon-all-clinical by default, -E; -E volume volume-only mode)"
+version="0.6 — 2026-12-22 (-E JLF-volume; -E volume is now called FS-volume)"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 ncpu=8
@@ -54,20 +61,45 @@ Required:
 Options:
   -f <fs_dir>     FreeSurfer subjects directory (default: current directory)
   -T <T1.nii.gz>  T1-weighted image — runs the reconstruction if not already done
-  -E <engine>     Reconstruction engine for -T: clinical (recon-all-clinical,
-                  default), recon-all, fastsurfer, or volume. A finished reconstruction
-                  (scripts/recon-all.done or recon-all-clinical.done) is kept.
-                  volume: no surfaces; SynthSeg 2 + atlases moved from fsaverage with
-                  ANTs (share/multiparc_vol/README.txt), about 1 h, same output names.
-                  Validated on a template only: good for coarse atlases, but Lausanne 5 /
-                  HCPMMP1 differ from the surface-based ones -- do not mix the two in one
-                  analysis. Done flag scripts/volume_multiparc.done.
-  -A              (-E volume only) refine the GM/WM/CSF maps with Atropos
+  -E <engine>     Engine for -T (default clinical). A finished reconstruction or
+                  volume parcellation is kept, whatever -E says.
+                    clinical    recon-all-clinical: SynthSeg + SynthSR + SynthSurf,
+                                any contrast or resolution, about 1 h on CPU
+                    recon-all   classic recon-all -all, about 5-6 h
+                    fastsurfer  FastSurfer + recon-all -make all (fastest with a GPU)
+                    FS-volume   no surfaces: SynthSeg 2 + atlases moved from
+                                fsaverage with ANTs, about 1 h (old name: volume).
+                                Done flag scripts/volume_multiparc.done
+                    JLF-volume  no surfaces: HD-BET brain extraction, then
+                                multi-atlas joint label fusion (ANTs) of an atlas
+                                library; about 30 min with 16 threads and a GPU;
+                                needs -L; uses -l as lesion mask (old name: jlf).
+                                Done flag scripts/jlf_multiparc.done
+                  Case does not matter and _ works for -: FS_volume = fs-volume.
+                  The two volume engines write the same files as the others, but
+                  their fine atlases (Lausanne 4-5, HCPMMP1) are less accurate: do
+                  not mix them with surface-based subjects in one analysis.
+  -L <library>    (JLF-volume) atlas library folder (default: \$KUL_JLF_LIBRARY),
+                  made with share/multiparc_jlf/KUL_jlf_build_library.sh
+  -A              (FS-volume only) refine the GM/WM/CSF maps with Atropos
   -n <n>          Number of threads (default: ${ncpu})
   -v              Verbose: echo command output to the terminal as well as the log
   -O              Generate lesion overlap reports (requires -l)
-  -l <file>       Binary lesion mask NIfTI — required with -O
+  -l <file>       Binary lesion mask NIfTI — required with -O; with -E JLF-volume
+                  also left out of the registration (on the T1's grid)
   -h              Show this help
+
+JLF-volume settings (environment variables, all optional):
+  KUL_JLF_LIBRARY  the library (same as -L)
+  KUL_JLF_K        number of atlases fused, the most similar ones (default 15)
+  KUL_JLF_BET      brain extraction: auto (default: HD-BET when found, else the
+                   library), hdbet, library (5 atlas heads) or synthstrip
+  KUL_HDBET        the hd-bet command (default: hd-bet on PATH); uses the GPU
+                   when nvidia-smi finds one, else the CPU (about 1 min)
+  KUL_JLF_SEED     random seed of the registrations (default 1)
+  KUL_JLF_KEEP     1 = keep the work folder mri/jlf_work (about 2 GB)
+
+User guide: docs/KUL_VBG_multiparc/KUL_VBG_multiparc.md
 
 Outputs (written to <fs_subjects_dir>/sub-<subject_id>/mri/):
   lausanne2018.scale{1-5}+aseg.mgz
@@ -90,12 +122,14 @@ EOF
 }
 
 # ── Argument parsing ───────────────────────────────────────────────────────────
-while getopts ":S:f:T:E:n:l:vOAh" opt; do
+[[ $# -eq 0 ]] && usage
+while getopts ":S:f:T:E:L:n:l:vOAh" opt; do
     case $opt in
         S) subj="${OPTARG}" ;;
         f) fs_dir="$OPTARG" ;;
         T) t1_input="$OPTARG" ;;
         E) engine="$OPTARG" ;;
+        L) export KUL_JLF_LIBRARY="$OPTARG" ;;
         n) ncpu="$OPTARG" ;;
         l) lesion_mask="$OPTARG" ;;
         v) verbose=1 ;;
@@ -109,9 +143,16 @@ done
 
 # ── Preflight checks ───────────────────────────────────────────────────────────
 [[ -z "$subj" ]] && { echo "ERROR: -S <subject_id> required"; exit 1; }
+# engine names: any case, _ or -; FS-volume and JLF-volume are called volume and jlf inside (done flags, work folders)
+engine_in="$engine"
+engine=$(printf '%s' "$engine" | tr 'A-Z_' 'a-z-')
 case "$engine" in
-    clinical|recon-all|fastsurfer|volume) ;;
-    *) echo "ERROR: -E must be clinical, recon-all, fastsurfer or volume (got '${engine}')"; exit 1 ;;
+    fs-volume) engine=volume ;;
+    jlf-volume) engine=jlf ;;
+esac
+case "$engine" in
+    clinical|recon-all|fastsurfer|volume|jlf) ;;
+    *) echo "ERROR: -E must be clinical, recon-all, fastsurfer, FS-volume or JLF-volume (got '${engine_in}')"; exit 1 ;;
 esac
 
 subj_dir="${fs_dir}/${subj}"
@@ -128,7 +169,7 @@ recon_done() {
 }
 
 # volume-only subject (-E volume): done, or resumed step by step with -E volume
-vol_done() { [[ -f "${scripts_dir}/volume_multiparc.done" ]]; }
+vol_done() { [[ -f "${scripts_dir}/volume_multiparc.done" || -f "${scripts_dir}/jlf_multiparc.done" ]]; }   # -E volume or -E jlf: no surfaces
 
 if ! recon_done && ! vol_done && [[ -z "${t1_input}" ]]; then
     echo "ERROR: neither recon-all.done nor recon-all-clinical.done found in ${scripts_dir}"
@@ -140,13 +181,13 @@ fi
 # recon-all-clinical cannot continue an interrupted run: start an unfinished
 # subject dir over (before the log file below is placed inside it).
 if [[ -n "${t1_input}" && -d "${subj_dir}" ]] && ! recon_done && ! vol_done; then
-    if [[ "${engine}" == "volume" ]]; then
-        if [[ ! -d "${subj_dir}/mri/volume_work" ]]; then
-            echo "Removing unfinished subject dir ${subj_dir} (not a -E volume run) and starting fresh..."
+    if [[ "${engine}" == "volume" || "${engine}" == "jlf" ]]; then
+        if [[ ! -d "${subj_dir}/mri/${engine}_work" ]]; then
+            echo "Removing unfinished subject dir ${subj_dir} (not a -E ${engine} run) and starting fresh..."
             rm -rf "${subj_dir}"
         fi
-    elif [[ -d "${subj_dir}/mri/volume_work" ]]; then
-        echo "ERROR: ${subj_dir} holds an unfinished -E volume run; finish it with -E volume, or delete it to use -E ${engine}"
+    elif [[ -d "${subj_dir}/mri/volume_work" || -d "${subj_dir}/mri/jlf_work" ]]; then
+        echo "ERROR: ${subj_dir} holds an unfinished -E FS-volume or -E JLF-volume run; finish it with that engine, or delete it to use -E ${engine_in}"
         exit 1
     elif [[ "${engine}" == "clinical" ]]; then
         echo "Removing unfinished subject dir ${subj_dir} (no recon-all(-clinical).done) and starting fresh..."
@@ -174,7 +215,7 @@ find_py() {
     done
     return 1
 }
-_py_mods="nibabel numpy"; [[ "$engine" == "volume" ]] && _py_mods="nibabel numpy scipy"
+_py_mods="nibabel numpy"; [[ "$engine" == "volume" || "$engine" == "jlf" ]] && _py_mods="nibabel numpy scipy"
 kul_py=$(find_py $_py_mods) || {
     echo "ERROR: no python with ${_py_mods// /, } found (MSBP remap${engine:+, -E $engine}). Tried \$KUL_PYTHON,"
     echo "       python3 on PATH, the conda env \${KUL_PYTHON_ENV:-scilpy} and fspython. Set KUL_PYTHON=<python>."
@@ -278,7 +319,7 @@ log " KUL_VBG_multiparc.sh v${version}"
 log " Subject:    ${subj}"
 log " FS dir:     ${fs_dir}"
 log " T1 input:   $( [[ -n "${t1_input}" ]] && echo "${t1_input}" || echo "(not provided — reconstruction must already be done)" )"
-log " Engine:     $(if recon_done; then echo "existing reconstruction"; elif vol_done; then echo "existing volume-only parcellation"; elif [[ ${engine} == volume ]]; then echo "volume-only (SynthSeg + ANTs)"; else echo "${engine}"; fi)"
+log " Engine:     $(if recon_done; then echo "existing reconstruction"; elif vol_done; then echo "existing volume-only parcellation"; elif [[ ${engine} == volume ]]; then echo "FS-volume (SynthSeg + ANTs, no surfaces)"; elif [[ ${engine} == jlf ]]; then echo "JLF-volume (multi-atlas joint label fusion, no surfaces), library ${KUL_JLF_LIBRARY:-}"; else echo "${engine}"; fi)"
 log " Threads:    ${ncpu}"
 log " Overlap:    $( [[ ${O_flag} -eq 1 ]] && echo "enabled (-O)" || echo disabled )"
 log " Started:    $(date)"
@@ -294,14 +335,21 @@ mri_dir="${subj_dir}/mri"
 # FreeSurfer 8.2.0's mris_register can abort on a long SUBJECTS_DIR path (see
 # KUL_VBG.sh, KUL_shorten_SUBJECTS_DIR), so the reconstruction runs through a
 # short symlink to the real fs_dir.
-# ── Volume-only (-E volume): its own pipeline makes every output. The per-step done
+# ── Without surfaces (-E volume, -E jlf): their own pipelines make every output. The per-step done
 #    files below are then written so the surface-based steps skip and the -O overlap
 #    reports run on the volume-only atlases. ──────────────────────────────────────
-if vol_done || { [[ "${engine}" == "volume" ]] && ! recon_done; }; then
+if vol_done || { [[ "${engine}" == "volume" || "${engine}" == "jlf" ]] && ! recon_done; }; then
+    KUL_JLF_LESION="${lesion_mask}"
     t1w_in="${t1_input:+$(cd "$(dirname "${t1_input}")" && pwd)/$(basename "${t1_input}")}"
     mkdir -p "${subj_dir}/scripts"
-    source "${script_dir}/share/multiparc_vol/KUL_multiparc_volume.sh"
-    volume_multiparc
+    if [[ -f "${scripts_dir}/jlf_multiparc.done" || ( "$engine" == "jlf" && ! -f "${scripts_dir}/volume_multiparc.done" ) ]]; then
+        source "${script_dir}/share/multiparc_jlf/KUL_multiparc_jlf.sh"
+        jlf_multiparc
+    else
+        source "${script_dir}/share/fs_subregions/KUL_fs_realT1.sh"
+        source "${script_dir}/share/multiparc_vol/KUL_multiparc_volume.sh"
+        volume_multiparc
+    fi
     for _d in multiscale_parc thalamic_nuclei brainstem_subregions hippo_amygdala hypothalamic_subunits; do
         touch "${scripts_dir}/${_d}.done"
     done
@@ -454,6 +502,21 @@ if [[ ${O_flag} -eq 1 ]]; then
         "${_lesion_html}"
 fi
 
+# Subregions, corpus callosum and fornix run on the real T1, not on recon-all-clinical's repainted norm.mgz
+source "${script_dir}/share/fs_subregions/KUL_fs_realT1.sh"
+
+_old=()
+if [[ -f "${scripts_dir}/recon-all-clinical.done" ]]; then
+    for _w in thalamus brainstem hippo-amygdala; do [[ -f "${scripts_dir}/subregions_${_w}.input" ]] || _old+=("${_w}"); done
+    [[ -f "${scripts_dir}/cc_fornix.done" ]] || _old+=("corpus callosum/fornix")
+fi
+if [[ ${#_old[@]} -gt 0 ]]; then
+    log "WARNING: made on recon-all-clinical's repainted norm.mgz (no contrast in the thalamus and ventricles), before"
+    log "         this was fixed: ${_old[*]}. Kept as they are, so a running study does not change halfway."
+    log "         To remake them on the real T1, delete ${scripts_dir}/{thalamic_nuclei,brainstem_subregions,hippo_amygdala}.done"
+    log "         and ${mri_dir}/${subj}_Fx_aseg.mgz, run this again, and redo KUL_FWT's VOIs."
+fi
+
 # ── Subcortical subsegmentations (FS 8+) ──────────────────────────────────────
 # Each step has its own done file and is non-fatal (run_soft).
 if ! command -v segment_subregions &>/dev/null; then
@@ -465,7 +528,7 @@ else
     if [[ ! -f "${scripts_dir}/thalamic_nuclei.done" ]]; then
         log ""
         log "Running thalamic nuclei segmentation (segment_subregions, FS 8+)..."
-        if run_soft "segment_subregions thalamus --cross ${subj} --sd ${fs_dir} --threads ${ncpu}"; then
+        if run_soft "KUL_fs_segment_subregions thalamus ${fs_dir} ${subj} ${ncpu}"; then
             touch "${scripts_dir}/thalamic_nuclei.done"
         else
             log "WARNING: thalamic segmentation failed — will retry on next run"
@@ -487,7 +550,7 @@ else
     if [[ ! -f "${scripts_dir}/brainstem_subregions.done" ]]; then
         log ""
         log "Running brainstem substructure segmentation (segment_subregions, FS 8+)..."
-        if run_soft "segment_subregions brainstem --cross ${subj} --sd ${fs_dir} --threads ${ncpu}"; then
+        if run_soft "KUL_fs_segment_subregions brainstem ${fs_dir} ${subj} ${ncpu}"; then
             touch "${scripts_dir}/brainstem_subregions.done"
         else
             log "WARNING: brainstem segmentation failed — will retry on next run"
@@ -509,7 +572,7 @@ else
     if [[ ! -f "${scripts_dir}/hippo_amygdala.done" ]]; then
         log ""
         log "Running hippocampal/amygdala subregion segmentation (segment_subregions, FS 8+)..."
-        if run_soft "segment_subregions hippo-amygdala --cross ${subj} --sd ${fs_dir} --threads ${ncpu}"; then
+        if run_soft "KUL_fs_segment_subregions hippo-amygdala ${fs_dir} ${subj} ${ncpu}"; then
             touch "${scripts_dir}/hippo_amygdala.done"
         else
             log "WARNING: hippo-amygdala segmentation failed — will retry on next run"
@@ -532,6 +595,15 @@ else
             "${script_dir}/share/luts/hippo_amygdala_lut.txt" \
             "${_lesion_html}"
     fi
+fi
+
+# ── Corpus callosum + fornix (<subject>_Fx_aseg.mgz, read by KUL_FWT) ─────────
+if [[ -f "${mri_dir}/${subj}_Fx_aseg.mgz" ]]; then
+    log "Corpus callosum + fornix already done, skipping."
+else
+    log ""
+    log "Running corpus callosum + fornix segmentation..."
+    run_soft "KUL_fs_cc_fornix ${fs_dir} ${subj} ${ncpu}" || log "WARNING: corpus callosum/fornix failed — will retry on next run (or in KUL_FWT)"
 fi
 
 # ── Hypothalamic subunits (FS 7.2+) ───────────────────────────────────────────

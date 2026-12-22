@@ -1,4 +1,5 @@
-Volume-only engine of KUL_FS_multiparc.sh (KUL_NIS) and KUL_VBG_multiparc.sh (KUL_VBG): -E volume (KUL_FS_multiparc.sh -V is
+FS-volume engine (volume-only, FreeSurfer's SynthSeg + ANTs) of KUL_FS_multiparc.sh (KUL_NIS) and KUL_VBG_multiparc.sh
+(KUL_VBG): -E FS-volume (old name: -E volume, still the name inside: done flag, work folder; KUL_FS_multiparc.sh -V is
 the same). Keep the two copies of this folder the same. Files:
   KUL_multiparc_volume.sh      the pipeline (sourced by both multiparc scripts)
   vol_label_transfer.py        label helpers (hierarchical atlas transfer, --labelwm in volume, lobes, aseg, intensity, tissue,

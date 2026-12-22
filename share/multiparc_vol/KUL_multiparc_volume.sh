@@ -1,8 +1,11 @@
-# KUL_multiparc_volume.sh -- volume-only pipeline of KUL_FS_multiparc.sh and KUL_VBG_multiparc.sh -E volume
+# KUL_multiparc_volume.sh -- volume-only pipeline of KUL_FS_multiparc.sh and KUL_VBG_multiparc.sh -E FS-volume
 # (sourced; not run on its own). Keep the KUL_NIS and KUL_VBG copies of share/multiparc_vol/ the same.
 # Uses the caller's variables (subj, fs_dir, subj_dir, mri_dir, scripts_dir, t1w_in, ncpu, use_atropos,
 # lausanne_dir, glasser_dir, remap_py) and its log/run functions. See the header of KUL_FS_multiparc.sh.
 # Every step skips when its output exists, so an interrupted run continues where it stopped.
+
+# only functions here: run directly, it prints the text above
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then sed -n '1,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 
 vp_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 vlt="${kul_py:-python3} ${vp_dir}/vol_label_transfer.py"   # kul_py: the caller's checked python
@@ -39,14 +42,14 @@ volume_multiparc() {
         [[ -f $W/hemifix.done ]] || log "WARNING: this subject was made before the hemisphere repair (hemifix, 16 Dec 2026); its labels may have hemisphere islands next to lesions. To redo it: delete ${subj_dir} and rerun."
         return 0
     fi
-    [[ -f "${scripts_dir}/recon-all.done" || -f "${scripts_dir}/recon-all-clinical.done" ]] && { echo "ERROR: ${subj_dir} is a surface-based (recon-all / recon-all-clinical) subject; -E volume would overwrite its files. Use another -f or -s."; exit 1; }
+    [[ -f "${scripts_dir}/recon-all.done" || -f "${scripts_dir}/recon-all-clinical.done" ]] && { echo "ERROR: ${subj_dir} is a surface-based (recon-all / recon-all-clinical) subject; -E FS-volume would overwrite its files. Use another -f or -s."; exit 1; }
     [[ -z "$t1w_in" || ! -f "$t1w_in" ]] && { echo "ERROR: -V needs -i <T1w.nii.gz>"; exit 1; }
     for t in mri_synthseg mri_synthstrip mri_convert mri_binarize mri_aparc2aseg mri_annotation2label segment_subregions \
              mri_segment_hypothalamic_subunits antsRegistration antsApplyTransforms N4BiasFieldCorrection SmoothImage ExtractRegionFromImageByMask; do
         command -v $t >/dev/null || { echo "ERROR: ${t} not on PATH"; exit 1; }
     done
     [[ $use_atropos -eq 1 ]] && { command -v Atropos >/dev/null || { echo "ERROR: Atropos not on PATH"; exit 1; }; }
-    ${kul_py:-python3} -c "import scipy, nibabel, numpy" 2>/dev/null || { echo "ERROR: ${kul_py:-python3} needs scipy, nibabel and numpy for -E volume"; exit 1; }
+    ${kul_py:-python3} -c "import scipy, nibabel, numpy" 2>/dev/null || { echo "ERROR: ${kul_py:-python3} needs scipy, nibabel and numpy for -E FS-volume"; exit 1; }
     mkdir -p "$M/transforms" "$W" "$scripts_dir" "${subj_dir}/stats" "${subj_dir}/label" "${subj_dir}/surf"
 
     # 1. conformed input (256^3, 1 mm, like recon-all's orig.mgz)
@@ -102,8 +105,7 @@ volume_multiparc() {
     # mri_cc finds the midline where the left and right labels meet. On a glioma test patient
     # SynthSeg's hemisphere mix-up gave a 104 mm wide 'CC'; step 2's hemifix repairs that, and
     # mri_cc then matches recon-all-clinical (4.6 cm3). The result is still checked (cccheck). Last
-    # resort if it fails: the CC from fsaverage through the step-6 registration (step 6b), and NO
-    # fornix (fsaverage has none): Fx_LT/RT cannot be tracked, 22 recipes lose a fornix exclusion.
+    # resort if it fails: the CC from fsaverage through the step-6 registration (step 6b).
     if [[ ! -f $scripts_dir/volume_cc.done && ! -f $W/cc_fallback ]]; then
         run "mri_cc -aseg aseg.auto_noCCseg.mgz -o aseg.auto.mgz -lta '$M/transforms/cc_up.lta' -sdir ${fs_dir} ${subj}"
         local _ccmsg _ccrc=0
@@ -117,7 +119,7 @@ volume_multiparc() {
             echo mri_cc > "$scripts_dir/volume_cc.done"
         else
             log "WARNING: mri_cc's corpus callosum is implausible (see above); using fsaverage's CC after the registration (step 6b)."
-            log "WARNING: this subject will have NO fornix (label 250): KUL_FWT Fx_LT/Fx_RT cannot be tracked. Check the T1 and $M/synthseg.mgz."
+            log "WARNING: check the T1 and $M/synthseg.mgz."
             touch "$W/cc_fallback"
         fi
     fi
@@ -199,14 +201,10 @@ volume_multiparc() {
     ls "$M"/lh.hippoAmygLabels*FSvoxelSpace.mgz >/dev/null 2>&1 || run "segment_subregions hippo-amygdala --cross ${subj} --sd ${fs_dir} --threads ${ncpu}"
     ls "$M"/hypothalamic_subunits_seg*.mgz >/dev/null 2>&1 || run "mri_segment_hypothalamic_subunits --s ${subj} --sd ${fs_dir} --threads ${ncpu}"
     if [[ ! -f $M/${subj}_Fx_aseg.mgz ]]; then
-        if [[ -f $W/cc_fallback ]]; then
-            # mri_cc -f would place the fornix with the same failed midline: write the aseg with the
-            # fallback CC and no fornix (label 250), so fornix VOIs are empty (KUL_FWT warns) not wrong
-            log "WARNING: no fornix segmentation (mri_cc failed on this brain); ${subj}_Fx_aseg.mgz has no label 250"
-            run "cp '$M/aseg.auto.mgz' '$M/${subj}_Fx_aseg.mgz'"
-        else
-            run "mri_cc -aseg aseg.auto_noCCseg.mgz -o ${subj}_Fx_aseg.mgz -sdir ${fs_dir} -f -force ${subj}"
-        fi
+        # corpus callosum + fornix (share/fs_subregions/KUL_fs_realT1.sh). If mri_cc failed its check, its
+        # replacement in aseg.auto.mgz (step 6b) is used; the fornix does not depend on mri_cc.
+        if [[ -f $W/cc_fallback ]]; then run "KUL_fs_cc_fornix ${fs_dir} ${subj} ${ncpu} aseg.auto.mgz"
+        else run "KUL_fs_cc_fornix ${fs_dir} ${subj} ${ncpu}"; fi
     fi
 
     # 9. tissue probability maps
@@ -225,6 +223,6 @@ volume_multiparc() {
 
     touch "${scripts_dir}/volume_multiparc.done"
     log ""; log "========================================================"
-    log " volume-only multiparc (-E volume) complete. Outputs in ${M}/  (work files: ${W})"
+    log " volume-only multiparc (-E FS-volume) complete. Outputs in ${M}/  (work files: ${W})"
     log " Finished: $(date)"; log "========================================================"
 }

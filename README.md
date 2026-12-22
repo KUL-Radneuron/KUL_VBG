@@ -139,6 +139,12 @@ The purpose of this workflow is to generate a lesion-filled image, with healthy-
 
 ---
 
+## Multi-scale parcellation: [KUL_VBG_multiparc.sh](docs/KUL_VBG_multiparc/KUL_VBG_multiparc.md)
+
+Adds Glasser HCP-MMP1, Lausanne 2018 scales 1–5, thalamic/brainstem/hippocampus-amygdala/hypothalamus subregions, corpus callosum and fornix to a finished FreeSurfer subject, with optional lesion overlap reports (`-O -l`). With `-T` it first makes the base segmentation with one of five engines (`-E`): `clinical` (recon-all-clinical, default), `recon-all`, `fastsurfer`, and two without surfaces: `FS-volume` (SynthSeg + atlases moved with ANTs) and `JLF-volume` (HD-BET + multi-atlas joint label fusion of a local atlas library; about 30 min, leaves the lesion out of the registration). See the [user guide](docs/KUL_VBG_multiparc/KUL_VBG_multiparc.md).
+
+---
+
 ## Using VBG via Docker or Apptainer
 
 Container images bundle FreeSurfer 8.2.0, FSL, ANTs, MRtrix3, FastSurfer and VBG itself, so there is nothing to install beyond the container runtime.

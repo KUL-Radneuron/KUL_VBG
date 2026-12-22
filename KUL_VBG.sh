@@ -4099,10 +4099,12 @@ if [[ "${M_flag}" -eq 1 ]]; then
                 echo " WARNING: segment_subregions not in PATH — FreeSurfer 8+ is required for" | tee -a ${prep_log}
                 echo "          thalamic / brainstem / hippo-amygdala subsegmentations; skipping." | tee -a ${prep_log}
             else
+                # on the real T1, not on recon-all-clinical's repainted norm.mgz
+                source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/share/fs_subregions/KUL_fs_realT1.sh"
                 # --- Thalamic nuclei ---
                 if [[ ! -f "${recall_scripts}/thalamic_nuclei.done" ]]; then
                     echo " Running thalamic nuclei segmentation (segment_subregions, FS 8+)" | tee -a ${prep_log}
-                    task_in="segment_subregions thalamus --cross ${subj} --sd ${fs_output} --threads ${ncpu}"
+                    task_in="KUL_fs_segment_subregions thalamus ${fs_output} ${subj} ${ncpu}"
                     if task_exec_soft; then
                         touch "${recall_scripts}/thalamic_nuclei.done"
                     else
@@ -4115,7 +4117,7 @@ if [[ "${M_flag}" -eq 1 ]]; then
                 # --- Brainstem substructures ---
                 if [[ ! -f "${recall_scripts}/brainstem_subregions.done" ]]; then
                     echo " Running brainstem substructure segmentation (segment_subregions, FS 8+)" | tee -a ${prep_log}
-                    task_in="segment_subregions brainstem --cross ${subj} --sd ${fs_output} --threads ${ncpu}"
+                    task_in="KUL_fs_segment_subregions brainstem ${fs_output} ${subj} ${ncpu}"
                     if task_exec_soft; then
                         touch "${recall_scripts}/brainstem_subregions.done"
                     else
@@ -4128,7 +4130,7 @@ if [[ "${M_flag}" -eq 1 ]]; then
                 # --- Hippocampal/amygdala subregions ---
                 if [[ ! -f "${recall_scripts}/hippo_amygdala.done" ]]; then
                     echo " Running hippocampal/amygdala subregion segmentation (segment_subregions, FS 8+)" | tee -a ${prep_log}
-                    task_in="segment_subregions hippo-amygdala --cross ${subj} --sd ${fs_output} --threads ${ncpu}"
+                    task_in="KUL_fs_segment_subregions hippo-amygdala ${fs_output} ${subj} ${ncpu}"
                     if task_exec_soft; then
                         touch "${recall_scripts}/hippo_amygdala.done"
                     else
@@ -4136,6 +4138,15 @@ if [[ "${M_flag}" -eq 1 ]]; then
                     fi
                 else
                     echo " Hippo-amygdala segmentation already done, skipping." | tee -a ${prep_log}
+                fi
+
+                # --- Corpus callosum + fornix (<subject>_Fx_aseg.mgz, read by KUL_FWT) ---
+                if [[ ! -f "${fs_output}/${subj}/mri/${subj}_Fx_aseg.mgz" ]]; then
+                    echo " Running corpus callosum + fornix segmentation" | tee -a ${prep_log}
+                    task_in="KUL_fs_cc_fornix ${fs_output} ${subj} ${ncpu}"
+                    task_exec_soft || echo " WARNING: corpus callosum/fornix failed — will retry on next run (or in KUL_FWT)" | tee -a ${prep_log}
+                else
+                    echo " Corpus callosum + fornix already done, skipping." | tee -a ${prep_log}
                 fi
             fi
         fi

@@ -54,6 +54,22 @@ entries below are the detailed change log.
 - New `TODO.md`: ideas, unfinished work and tests.
 - FS-volume: the fornix now comes from `mri_sclimbic_seg`, so a subject whose `mri_cc` failed still gets one.
 
+## Unreleased (2026-12-22 — freeview colour table for the HCPMMP1 (Glasser) parcellation)
+
+- New `atlasses/New/atlases/glasser/HCPMMP1+aseg_FreeSurferColorLUT.txt`: a FreeSurfer-format colour table for
+  `HCPMMP1+aseg.mgz`, as the Lausanne folder has for each scale. Load it with
+  `freeview -v <subj>/mri/HCPMMP1+aseg.mgz:colormap=lut:lut=atlasses/New/atlases/glasser/HCPMMP1+aseg_FreeSurferColorLUT.txt`.
+  It lists all 406 labels the volume can hold: the subcortical and corpus callosum labels with FreeSurfer's
+  names and colours, `ctx-lh-unknown`/`ctx-rh-unknown` (1000/2000), and the 360 parcels (left 1001–1180,
+  right 2001–2180: 1000 or 2000 plus the annot index, as `mri_aparc2aseg` numbers them) with the names and
+  colours of the annots.
+- New `atlasses/New/atlases/glasser/make_glasser_lut.py` regenerates it from the annots in the folder and
+  FreeSurfer's colour table (its argument: `$FREESURFER_HOME/FreeSurferColorLUT.txt`).
+- Checked: every label of a recon-all and of a `-E JLF-volume` `HCPMMP1+aseg.mgz` is in the table.
+- `share/luts/glasser_freeview_lut.txt` now holds the same full table. It listed only the 360
+  parcels, so freeview left the subcortical labels and 1000/2000 uncoloured. `share/luts/glasser_lut.txt`
+  (number and name, read by the VBG reports) is unchanged.
+
 ## Unreleased (2026-12-16 — KUL_VBG_multiparc.sh: recon-all-clinical by default)
 
 - `-T <T1>` now runs recon-all-clinical by default; new `-E clinical|recon-all|fastsurfer`
